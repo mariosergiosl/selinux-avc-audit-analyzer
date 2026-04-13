@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# =============================================================================
+# FILE        : selinux-avc-audit-analyzer
+# USAGE       : selinux-avc-audit-analyzer [OPTIONS]
+# DESCRIPTION : Wrapper script for selinux_avc_audit_analyzer.py.
+#               Validates the environment (Python 3.6+, tool file presence,
+#               optional SELinux tooling), then delegates all arguments to
+#               the Python tool transparently via exec.
+# OPTIONS     : All options are passed through to selinux_avc_audit_analyzer.py.
+#               Run: selinux-avc-audit-analyzer --help  for the full list.
+# REQUIREMENTS: python3 >= 3.6
+#               selinux_avc_audit_analyzer.py  (same directory as this script)
+#               /var/log/audit/audit.log       (readable, or run as root)
+#               audit2allow, semanage, setsebool, chcon, restorecon (optional,
+#               only needed when applying corrections interactively)
+# BUGS        : https://github.com/mariosergiosl/selinux-avc-audit-analyzer/issues
+# NOTES       : Analysis (read-only) requires no root if audit.log is readable.
+#               Applying corrections always prompts for sudo explicitly per action.
+#               The tool never auto-elevates silently.
+# AUTHOR      : Mario Luz
+# COMPANY     :
+# VERSION     : 1.0.0
+# CREATED     : 2026-04-13
+# REVISION    : 2026-04-13 - Initial release
+# =============================================================================
+
+set -e
+
+# =============================================================================
+# SECTION: Constants
+# =============================================================================
+
+readonly WRAPPER_NAME="selinux-avc-audit-analyzer"
+readonly WRAPPER_VERSION="1.0.0"
+readonly PYTHON_MIN_MAJOR=3
+readonly PYTHON_MIN_MINOR=6
+
+# Resolve directory of this wrapper script (follows symlinks)
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+readonly SCRIPT_DIR
+
+PYTHON_TOOL="${SCRIPT_DIR}/selinux_avc_audit_analyzer.py"
+readonly PYTHON_TOOL
+
+PYTHON_BIN=""
+
+# =============================================================================
+# FUNCTION: fn_log
+# NAME        : fn_log
+# DESCRIPTION : Print a timestamped log message to stderr.
+# PARAMETER   : $1 - level string (INFO | WARN | ERROR)
+#               $2 - message string
+# =============================================================================
+fn_log() {
+    local level="${1}"
+    local message="${2}"
+    local ts
+    ts="$(date '+%Y-%m-%d %H:%M:%S')"
+    printf '[%s] [%s] %s\n' "${ts}" "${level}" "${message}" >&2
+}
+
+# =============================================================================
+# FUNCTION: fn_separator
+# NAME        : fn_separator
+# DESCRIPTION : Print a visual separator line to stderr.
+# PARAMETER   : None
+# =============================================================================
+fn_separator() {
+    echo "---" >&2
+}
+
+# =============================================================================
+# FUNCTION: fn_check_python
+# NAME        : fn_check_python
+# DESCRIPTION : Locate a Python 3 interpreter meeting the minimum version
+#               requirement. Tries 'python3' first, then 'python'.
+#               Sets the global PYTHON_BIN variable on success.
+# PARAMETER   : None
+# =============================================================================
+fn_check_python() {
+    fn_separator
+    fn_log "INFO" "Checking for Python ${PYTHON_MIN_MAJOR}.${PYTHON_MIN_MINOR}+..."
+
+    local candidate ver_major ver_minor
+
+    for candidate in python3 python; do
+        if command -v "${candidate}" >/dev/null 2>&1; then
+            ver_major="$("${candidate}" -c 'import sys; print(sys.version_info.major)')"
+            ver_minor="$("${candidate}" -c 'import sys; print(sys.version_info.minor)')"
+
+            if [ "${ver_major}" -ge "${PYTHON_MIN_MAJOR}" ] && \
+               [ "${ver_minor}" -ge "${PYTHON_MIN_MINOR}" ]; then
+                PYTHON_BIN="${candidate}"
+                fn_log "INFO" "Found: ${candidate} ${ver_major}.${ver_minor}"
+                return 0
+            fi
+        fi
+    done
+
+    fn_log "ERROR" "Python ${PYTHON_MIN_MAJOR}.${PYTHON_MIN_MINOR}+ not found in PATH."
+    fn_log "ERROR" "Install python3 via your package manager and retry."
+    exit 1
+}
+
+# =============================================================================
+# FUNCTION: fn_check_tool
+# NAME        : fn_check_tool
+# DESCRIPTION : Verify that the Python tool file exists and is readable.
+#               The tool is expected in the same directory as this wrapper.
+# PARAMETER   : None
+# =============================================================================
+fn_check_tool() {
+    fn_separator
+    fn_log "INFO" "Locating Python tool: ${PYTHON_TOOL}"
+
+    if [ ! -f "${PYTHON_TOOL}" ]; then
+        fn_log "ERROR" "Python tool not found: ${PYTHON_TOOL}"
+        fn_log "ERROR" "Ensure selinux_avc_audit_analyzer.py is in the same"
+        fn_log "ERROR" "directory as this wrapper script."
+        exit 1
+    fi
+
+    if [ ! -r "${PYTHON_TOOL}" ]; then
+        fn_log "ERROR" "Python tool is not readable: ${PYTHON_TOOL}"
+        exit 1
+    fi
+
+    fn_log "INFO" "Tool found and readable."
+}
+
+# =============================================================================
+# FUNCTION: fn_check_optional_tools
+# NAME        : fn_check_optional_tools
+# DESCRIPTION : Check availability of optional SELinux system tools.
+#               Issues warnings only -- does not exit.
+#               These tools are only required when applying corrections
+#               interactively via --interactive.
+# PARAMETER   : None
+# =============================================================================
+fn_check_optional_tools() {
+    fn_separator
+    fn_log "INFO" "Checking optional SELinux tools..."
+
+    local tool
+    local missing=()
+
+    for tool in audit2allow semanage setsebool chcon restorecon semodule; do
+        if ! command -v "${tool}" >/dev/null 2>&1; then
+            missing+=("${tool}")
+        fi
+    done
+
+    if [ "${#missing[@]}" -gt 0 ]; then
+        fn_log "WARN" "Optional tools not found: ${missing[*]}"
+        fn_log "WARN" "To apply corrections interactively, install:"
+        fn_log "WARN" "  RHEL/Fedora: policycoreutils policycoreutils-python-utils"
+        fn_log "WARN" "  SLES/openSUSE: policycoreutils"
+        fn_log "WARN" "  Debian/Ubuntu: policycoreutils python3-policycoreutils"
+    else
+        fn_log "INFO" "All optional SELinux tools are available."
+    fi
+}
+
+# =============================================================================
+# FUNCTION: fn_show_version
+# NAME        : fn_show_version
+# DESCRIPTION : Print wrapper version and delegate --version to Python tool.
+# PARAMETER   : None
+# =============================================================================
+fn_show_version() {
+    echo "${WRAPPER_NAME} wrapper v${WRAPPER_VERSION}"
+    "${PYTHON_BIN}" "${PYTHON_TOOL}" --version
+}
+
+# =============================================================================
+# FUNCTION: fn_show_help
+# NAME        : fn_show_help
+# DESCRIPTION : Print wrapper usage and delegate --help to the Python tool.
+# PARAMETER   : None
+# =============================================================================
+fn_show_help() {
+    cat >&1 <<EOF
+
+${WRAPPER_NAME} v${WRAPPER_VERSION}
+Bash wrapper for selinux_avc_audit_analyzer.py
+
+All options below are passed through to the Python tool.
+
+EOF
+    "${PYTHON_BIN}" "${PYTHON_TOOL}" --help
+}
+
+# =============================================================================
+# SECTION: Argument pre-scan (wrapper-level only)
+# Intercept --help and --version before running pre-flight checks,
+# but still require Python to be present for delegation.
+# =============================================================================
+
+for _arg in "$@"; do
+    case "${_arg}" in
+        -h|--help)
+            fn_check_python
+            fn_show_help
+            exit 0
+            ;;
+        --version|-V)
+            fn_check_python
+            fn_show_version
+            exit 0
+            ;;
+    esac
+done
+unset _arg
+
+# =============================================================================
+# SECTION: Pre-flight checks
+# =============================================================================
+
+fn_check_python
+fn_check_tool
+fn_check_optional_tools
+
+# =============================================================================
+# SECTION: GRAND FINALE -- Delegate execution to Python tool
+# =============================================================================
+
+fn_separator
+fn_log "INFO" "Launching: ${PYTHON_BIN} ${PYTHON_TOOL} $*"
+fn_separator
+
+exec "${PYTHON_BIN}" "${PYTHON_TOOL}" "$@"

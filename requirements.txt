@@ -1,0 +1,33 @@
+# =============================================================================
+# FILE        : requirements.txt
+# DESCRIPTION : selinux-avc-audit-analyzer Python dependencies
+# =============================================================================
+#
+# This file is intentionally empty.
+#
+# selinux-avc-audit-analyzer uses Python 3.6+ standard library only.
+# No external packages are required. No pip install is needed.
+#
+# stdlib modules used:
+#   argparse    -- CLI argument parsing
+#   base64      -- safe HTML attribute encoding for copy buttons
+#   collections -- (available for future use)
+#   datetime    -- report timestamps
+#   html        -- HTML entity escaping
+#   json        -- JSON export (sys-inspector integration hook)
+#   os          -- hostname, filesystem checks
+#   pathlib     -- path handling
+#   re          -- AVC line regex parsing, pattern matching
+#   subprocess  -- sudo invocation in interactive mode
+#   sys         -- stdin/stdout/stderr, exit codes
+#
+# Optional SYSTEM tools (not Python packages) needed to APPLY corrections:
+#   audit2allow     -- policycoreutils
+#   semanage        -- policycoreutils-python-utils (RHEL) / policycoreutils (SLES)
+#   setsebool       -- policycoreutils
+#   chcon           -- coreutils
+#   restorecon      -- policycoreutils
+#   semodule        -- policycoreutils
+#
+# These system tools are NOT required for analysis and reporting.
+# They are only needed in --interactive mode when applying corrections.
